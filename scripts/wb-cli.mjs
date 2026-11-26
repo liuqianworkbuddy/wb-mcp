@@ -1819,14 +1819,17 @@ async function main() {
 
   // 三期 A 段：registry 壳调度——lib/wb-cli/cmd-*.mjs 动态注册（B/C/D 段命令族落位于此）
   // 注册器构建失败（模块损坏等）不炸 usage，仅告警降级回 switch。
+  // 命令执行中的报错不在这里吞：交给 main().catch 统一输出失败原因（--json 回失败信封）。
+  // 此前执行报错也落进这个 catch，调用方（尤其 MCP）拿到的是整页 usage 而不是原因。
+  let registry = null;
   try {
-    const registry = await buildRegistry();
-    REGISTRY = registry;
-    if (cmd && registry.has(cmd)) {
-      return await registry.dispatch(cmd, flags, pos, CTX);
-    }
+    registry = await buildRegistry();
   } catch (e) {
     console.error(`⚠️ [registry] 命令模块加载降级：${String(e.message || e).slice(0, 160)}`);
+  }
+  REGISTRY = registry;
+  if (cmd && registry && registry.has(cmd)) {
+    return await registry.dispatch(cmd, flags, pos, CTX);
   }
 
   switch (cmd) {
