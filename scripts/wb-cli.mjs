@@ -48,6 +48,7 @@ import {
   mapBug, mapBugMirrorTodo, mapBook, bookTitleFromFilename, bookFormatFromExt,
   parseHashtags, normalizeTag,
 } from '../lib/wb-cli/table-maps.mjs';
+import { AI_RAW_TAG } from '../lib/wb-cli/raw-text.mjs';
 import { resolveTypeAlias, FILL_TEMPLATES, FILL_ALIASES } from '../lib/wb-cli/aliases.mjs';
 import { createRegistry } from '../lib/wb-cli/registry.mjs';
 import { makeCtx, loadCmdModules, makeApiList } from '../lib/wb-cli/shared.mjs';
@@ -305,16 +306,17 @@ async function extractAddDecision(raw, forcedType = null) {
   const polished = await polishIfNoisy(raw);
   const catNames = await fetchCategoryNames();
   const ai = await aiClassifyRaw(polished, catNames, forcedType);
-  if (ai.ok) return { raw: polished, decision: ai.decision, ai_used: true, ai_error: null, fallback: null };
+  // 原文保留：origRaw 是用户原输入（前置修正之前的那份）；polished 只用于判类和结构化字段
+  if (ai.ok) return { raw: polished, origRaw: raw, decision: ai.decision, ai_used: true, ai_error: null, fallback: null };
 
   const fallback = localClassify(polished, false);
   if (forcedType) fallback.type = forcedType;
   console.error(`⚠️ AI 起标题失败（${ai.error.code}：${ai.error.message}），已降级本地关键词判类，标题可能为原文截断：${fallback.reason}`);
-  return { raw: polished, decision: fallback, ai_used: false, ai_error: ai.error, fallback: 'local_keywords' };
+  return { raw: polished, origRaw: raw, decision: fallback, ai_used: false, ai_error: ai.error, fallback: 'local_keywords' };
 }
 
 /* ============================================================
- * E2（4f7d6296）：口语转写前置修正——判类与落库基于修正文本
+ * E2（4f7d6296）：口语转写前置修正——判类基于修正文本；原话随记录一并保留（2026-11-28 原文保留）
  * ============================================================ */
 
 /** 噪声启发式门控（与 lib/ai.ts needsTranscriptPolish 同规则）：干净文本零成本直过 */
@@ -373,14 +375,14 @@ ${t}`;
 }
 
 /**
- * 提交前统一修正入口：噪声门控命中才修（省一次调用），修正后判类与落库都用干净文本。
- * 修正成功时回显提示，让刘总知道文本被修过。
+ * 提交前统一修正入口：噪声门控命中才修（省一次调用），修正后的文本用于判类与结构化字段。
+ * 原文保留（2026-11-28）：修正前的原话不会丢——落库时按各表的规矩与修正文本一起保存（见 lib/wb-cli/table-maps.mjs）。
  */
 async function polishIfNoisy(raw) {
   if (!needsTranscriptPolish(raw)) return raw;
   const polished = await aiPolishTranscript(raw);
   if (polished !== raw) {
-    console.error(`ℹ️ 已前置修正口语转写（判类与落库基于修正文本）`);
+    console.error(`ℹ️ 已前置修正口语转写（判类基于修正文本；原话随记录一并保留）`);
   }
   return polished;
 }
@@ -588,11 +590,13 @@ async function dispatchAdd(type, c, flags, raw, aiMeta = null) {
     }
   }
   const todayStr = todayDateStr();
+  // 原文保留：orig 是用户原输入（前置修正之前）；raw 是修正后的文本，只用于判类和时间解析
+  const orig = String(aiMeta?.origRaw ?? raw ?? '') || '';
   let plan; // { rows: [{table, row, label}], echo }
 
   if (type === 'todo') {
     const catNames = await fetchCategoryNames();
-    const row = mapTodo(c, todayStr);
+    const row = mapTodo(c, todayStr, orig);
     row.category = matchCategory(row.category, catNames);
     // A 段口径：日粒度截止 → end_at 当日 23:59:59（+08）+ all_day；todo_date 双写（DDL-2 删列后移除双写）
     if (!row.todo_date || row.todo_date === todayStr) row.todo_date = todayStr;
@@ -600,7 +604,7 @@ async function dispatchAdd(type, c, flags, raw, aiMeta = null) {
     row.all_day = true;
     plan = { rows: [{ table: 'todos', row, label: `待办「${row.title}」（分类：${row.category}）` }] };
   } else if (type === 'schedule') {
-    const row = mapSchedule(c);
+    const row = mapSchedule(c, orig);
     if (!row.start_at) {
       const p = parseNaturalDateTime(c.scheduleTime || raw);
       row.start_at = p.iso;
@@ -611,7 +615,7 @@ async function dispatchAdd(type, c, flags, raw, aiMeta = null) {
     }
     plan = { rows: [{ table: 'schedules', row, label: `日程「${row.title}」 ${String(row.start_at).slice(0, 16).replace('T', ' ')} ~ ${String(row.end_at).slice(0, 16).replace('T', ' ')}` }] };
   } else if (type === 'capsule') {
-    const row = mapCapsule(c);
+    const row = mapCapsule(c, orig);
     const title = row.title || (row.content || '').slice(0, 30);
     // --at：按指定历史时间落库（补录场景，如「原对话时间」）。
     // 不传 → created_at 由 DB 默认 now() 填当前时间，行为与旧版一致。
@@ -628,20 +632,26 @@ async function dispatchAdd(type, c, flags, raw, aiMeta = null) {
       plan = { rows: [{ table: 'capsules', row, label: `闪念「${title}」` }] };
     }
   } else if (type === 'diary') {
-    const row = mapDiary(c);
+    const row = mapDiary(c, orig);
     plan = { rows: [{ table: 'diaries', row, label: `日记「${row.title || (row.content_md || '').slice(0, 30)}」` }] };
   } else if (type === 'note') {
-    const row = mapNote(c);
+    const row = mapNote(c, orig);
     plan = { rows: [{ table: 'notes', row, label: `笔记「${row.title || (row.content_md || '').slice(0, 30)}」` }] };
   } else if (type === 'article') {
     const url = c.url || extractUrl(raw);
     let fallbackTitle = raw.replace(url, '').trim();
     if (!fallbackTitle) { try { fallbackTitle = new URL(url).hostname; } catch { fallbackTitle = url; } }
-    const row = mapArticle(c, fallbackTitle);
+    const row = mapArticle(c, fallbackTitle, orig || raw);
     row.url = url;
-    plan = { rows: [{ table: 'articles_inbox', row, label: `公众号收藏「${row.title}」 ${url}` }] };
+    // 原文保留：raw_input 列靠迁移 20261128120000 加；库里还没这一列时（PostgREST 报 PGRST204）退回把原话写进 note
+    let rawFallback;
+    if (row.raw_input) {
+      const { raw_input, ...withoutColumn } = row;
+      rawFallback = { ...withoutColumn, note: `${AI_RAW_TAG}${raw_input}` };
+    }
+    plan = { rows: [{ table: 'articles_inbox', row, label: `公众号收藏「${row.title}」 ${url}`, rawFallback }] };
   } else if (type === 'idea') {
-    const ideaRow = mapIdea(c);
+    const ideaRow = mapIdea(c, orig);
     plan = {
       rows: [
         { table: 'ai_ideas', row: ideaRow, label: `AI 点子「${ideaRow.title}」（主数据）`, primary: true },
@@ -649,7 +659,7 @@ async function dispatchAdd(type, c, flags, raw, aiMeta = null) {
       mirror: 'idea',
     };
   } else if (type === 'bug') {
-    const bugRow = mapBug(c);
+    const bugRow = mapBug(c, orig);
     plan = {
       rows: [
         { table: 'ai_bugs', row: bugRow, label: `开发待办「${bugRow.title}」（主数据 kind=${bugRow.kind}）`, primary: true },
@@ -664,7 +674,7 @@ async function dispatchAdd(type, c, flags, raw, aiMeta = null) {
 
   // 回显 + 确认
   const echoLines = plan.rows.map((r) => `  → ${r.table}：${r.label}`);
-  if (plan.mirror === 'idea') echoLines.push('  → todos：镜像行（category=AI灵感，description 带 ai_ideas id 回指）');
+  if (plan.mirror === 'idea') echoLines.push('  → todos：镜像行（category=AI灵感，dev_idea_id 挂接，描述带一句话描述与原话）');
   if (plan.mirror === 'bug') echoLines.push('  → todos：镜像行（category=开发待办，dev_bug_id 挂接）');
   // 🔴 --json 模式回显必须走 stderr（stdout 只留数据）：曾因回显污染 stdout，
   // wb-mcp 判定「非 JSON」后关 --json 重试一次 = 写命令双写。console.error 在
@@ -694,7 +704,14 @@ async function dispatchAdd(type, c, flags, raw, aiMeta = null) {
   };
   let primaryCreated = null;
   for (const r of plan.rows) {
-    const [created] = await api('POST', r.table, r.row);
+    let created;
+    try {
+      [created] = await api('POST', r.table, r.row);
+    } catch (e) {
+      // 原文保留：articles_inbox.raw_input 列还没加时退回 note（见上面 article 分支）；其它错误照常抛出
+      if (!r.rawFallback || !/PGRST204|raw_input/i.test(String(e?.message || e))) throw e;
+      [created] = await api('POST', r.table, r.rawFallback);
+    }
     result.writes.push({ table: r.table, id: created.id, title: r.row.title || r.row.content?.slice(0, 30) || '' });
     if (r.primary) primaryCreated = created;
   }
@@ -721,7 +738,8 @@ async function dispatchAdd(type, c, flags, raw, aiMeta = null) {
   {
     const primary = result.writes[0];
     const moduleName = TABLE_MODULE[plan.rows[0].table] || plan.rows[0].table;
-    const fullContent = raw || String(plan.rows[0].row.title || plan.rows[0].row.content || plan.rows[0].row.content_md || '');
+    // 原文保留：日志里记用户原输入（前置修正之前的那份）
+    const fullContent = orig || String(plan.rows[0].row.title || plan.rows[0].row.content || plan.rows[0].row.content_md || '');
     await logCli('cli_add', moduleName, String(primary?.id || ''),
       { title: primary?.title || String(plan.rows[0].row.title || '').slice(0, 40), content: fullContent, type, table: plan.rows[0].table, mirror: plan.mirror ? `${plan.mirror} 镜像已建` : undefined });
     if (plan.mirror && primaryCreated) {
