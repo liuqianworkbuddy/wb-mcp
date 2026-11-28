@@ -4,7 +4,7 @@
  * - BUILD_AT：构建时间由 next.config.ts env 注入（NEXT_PUBLIC_BUILD_AT），
  *   静态导出后固化在产物里 = 该版本的上线时间；拿不到时降级为空（只显示版本号）。
  */
-export const APP_VERSION = 'v6.11.2';
+export const APP_VERSION = 'v6.11.3';
 
 /** 构建时间（ISO 字符串，构建时注入；开发态为空） */
 export const BUILD_AT = process.env.NEXT_PUBLIC_BUILD_AT || '';
@@ -36,6 +36,15 @@ export interface ReleaseNote {
 }
 
 export const RELEASE_NOTES: ReleaseNote[] = [
+  {
+    version: 'v6.11.3',
+    at: '11-28 15:30',
+    items: [
+      '记录流现在是所有录入渠道的流水：在别处做过 AI 判类并归入的内容（Omni 输入框、手机速记、聊天助手、沉浸式写作、画布、财务速记、MCP 和命令行），也会出现在记录流里，气泡是你原来说的话，右边写明归到了哪里、可以点过去，时间后面标着来自哪个渠道',
+      '修了一个老问题：用 Omni 输入框、手机速记录入之后，草稿页里一直挂着一条其实已经归入的草稿；现在录入成功就标成已处理',
+      '沉浸式写作里归入的需求、项目，在记录流里也能点过去',
+    ],
+  },
   {
     version: 'v6.11.2',
     at: '11-28 14:40',

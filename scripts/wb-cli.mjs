@@ -49,6 +49,7 @@ import {
   parseHashtags, normalizeTag,
 } from '../lib/wb-cli/table-maps.mjs';
 import { AI_RAW_TAG } from '../lib/wb-cli/raw-text.mjs';
+import { recordFeed } from '../lib/wb-cli/feed.mjs';
 import { resolveTypeAlias, FILL_TEMPLATES, FILL_ALIASES } from '../lib/wb-cli/aliases.mjs';
 import { createRegistry } from '../lib/wb-cli/registry.mjs';
 import { makeCtx, loadCmdModules, makeApiList } from '../lib/wb-cli/shared.mjs';
@@ -750,6 +751,16 @@ async function dispatchAdd(type, c, flags, raw, aiMeta = null) {
       }
     }
   }
+
+  // 记录流统一流水：录入成功后往 drafts 记一行「已归入」，主站记录流据此显示原话、判类结果并能点过去
+  await recordFeed(api, {
+    content: orig,
+    proposal: c,
+    targetType: type,
+    // 点子 / 开发待办取主数据行，其余取第一条写入的记录
+    targetId: primaryCreated?.id || result.writes[0]?.id || null,
+    meta: { channel: 'add', writes: result.writes.map((w) => ({ table: w.table, id: w.id })) },
+  });
 
   // 统一输出：类型 + 标题 + 落库表 + id
   output(result, () => {
